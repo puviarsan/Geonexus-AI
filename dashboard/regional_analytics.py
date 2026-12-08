@@ -30,7 +30,7 @@ def render_regional_analytics_page(analyzed_df: pd.DataFrame) -> None:
     if has_country:
         geo_mode = st.radio(
             "Geographic Grouping",
-            options=["Macro-Region", "Country Code (country_id)"],
+            options=["Approximate Macro-Region", "Country Code (country_id)"],
             horizontal=True,
             key="reg_geo_grouping",
         )
@@ -82,13 +82,14 @@ def render_regional_analytics_page(analyzed_df: pd.DataFrame) -> None:
     col_a, col_b = st.columns(2, gap="medium")
     with col_a:
         top_reg = region_summary.head(15)
+        geo_label = "Approximate Macro-Region" if geo_col == "region" else "Country Code"
         fig_obs = px.bar(
             top_reg,
             x=geo_col,
             y="observations",
             color="mean_frp",
             color_continuous_scale=["#38bdf8", "#fb923c", "#ef4444"],
-            title=f"Observation Frequency by {geo_col.replace('_', ' ').title()}",
+            title=f"Observation Frequency by {geo_label}",
             labels={"observations": "Observations", geo_col: "", "mean_frp": "Mean FRP (MW)"},
         )
         apply_dark_chart_theme(fig_obs, height=370)
@@ -158,7 +159,11 @@ def render_regional_analytics_page(analyzed_df: pd.DataFrame) -> None:
             st.plotly_chart(fig_sat, use_container_width=True)
 
     if not sat_summary.empty:
-        st.markdown("#### Satellite Source & Instrument Comparison Table")
+        st.markdown("#### Satellite Source & Instrument Comparison (MODIS vs. VIIRS)")
+        st.caption(
+            "MODIS (~1 km pixels, numeric confidence 0–100) and VIIRS (~375 m pixels, categorical l/n/h confidence) "
+            "exhibit different mean FRP scales due to sensor pixel footprint differences."
+        )
         st.dataframe(sat_summary, use_container_width=True, hide_index=True)
 
     # 3. Interactive Flat Regional Density Map + Full Table
@@ -190,5 +195,6 @@ def render_regional_analytics_page(analyzed_df: pd.DataFrame) -> None:
     apply_dark_chart_theme(fig_map, height=430)
     st.plotly_chart(fig_map, use_container_width=True)
 
-    st.markdown("#### Regional Summary Table")
+    st.markdown("#### Approximate Macro-Region Summary Table")
+    st.caption("Macro-regions are approximate coordinate-derived geographic zones, not political country boundaries.")
     st.dataframe(region_summary, use_container_width=True, hide_index=True)

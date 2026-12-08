@@ -198,6 +198,7 @@ def summarize_by_satellite(df: pd.DataFrame) -> pd.DataFrame:
                 "max_frp",
                 "mean_brightness",
                 "anomalies",
+                "anomaly_rate_pct",
             ]
         )
 
@@ -238,6 +239,7 @@ def summarize_by_satellite(df: pd.DataFrame) -> pd.DataFrame:
                 "max_frp": round(float(grp["frp"].max()), 2) if "frp" in grp.columns else 0.0,
                 "mean_brightness": round(float(grp["brightness"].mean()), 2) if "brightness" in grp.columns else 0.0,
                 "anomalies": anomalies,
+                "anomaly_rate_pct": round((anomalies / max(obs_count, 1)) * 100.0, 2),
             }
         )
     return pd.DataFrame(rows).sort_values(by="observations", ascending=False).reset_index(drop=True)
@@ -273,15 +275,17 @@ def summarize_daily_trends(df: pd.DataFrame) -> pd.DataFrame:
 
     rows = []
     for acq_date, grp in df.groupby("acq_date"):
+        obs_count = int(len(grp))
         anomalies = int(grp["is_anomaly"].sum()) if "is_anomaly" in grp.columns else 0
         rows.append(
             {
                 "acq_date": str(acq_date),
-                "observations": int(len(grp)),
+                "observations": obs_count,
                 "total_frp": round(float(grp["frp"].sum()), 2) if "frp" in grp.columns else 0.0,
                 "mean_frp": round(float(grp["frp"].mean()), 2) if "frp" in grp.columns else 0.0,
                 "mean_brightness": round(float(grp["brightness"].mean()), 2) if "brightness" in grp.columns else 0.0,
                 "anomalies": anomalies,
+                "anomaly_rate_pct": round((anomalies / max(obs_count, 1)) * 100.0, 2),
             }
         )
     return pd.DataFrame(rows).sort_values(by="acq_date", ascending=True).reset_index(drop=True)
@@ -289,17 +293,21 @@ def summarize_daily_trends(df: pd.DataFrame) -> pd.DataFrame:
 
 def run_full_analysis_pipeline(
     cleaned_df: pd.DataFrame,
-    eps_km: float = 50.0,
+    eps_km: float = 10.0,
     min_samples: int = 3,
     contamination: float = 0.05,
     anomaly_features: Optional[Sequence[str]] = None,
+    time_window_hours: Optional[float] = 1.0,
 ) -> Tuple[pd.DataFrame, ClusteringResult, AnomalyDetectionResult, GlobalKPIs]:
     """
-    Execute spatial hotspot clustering, Isolation Forest anomaly detection,
-    display category assignment, and global KPI computation end-to-end.
+    Execute time-aware spatial hotspot clustering, sensor-aware Isolation Forest
+    anomaly detection, display category assignment, and global KPI computation.
     """
     clustering_result = run_spatial_clustering(
-        cleaned_df, eps_km=eps_km, min_samples=min_samples
+        cleaned_df,
+        eps_km=eps_km,
+        min_samples=min_samples,
+        time_window_hours=time_window_hours,
     )
     # Pass cleaned_df (without cluster_id) to anomaly detection to prevent any feature leakage,
     # then merge anomaly columns onto the clustered DataFrame.
@@ -318,6 +326,7 @@ def run_full_analysis_pipeline(
             "decision_function_score",
             "top_contributing_feature",
             "anomaly_explanation",
+            "anomaly_model_group",
         ):
             if col in anomaly_result.scored_df.columns:
                 analyzed_df[col] = anomaly_result.scored_df[col].values

@@ -1,4 +1,4 @@
-"""Spatial hotspot clustering using DBSCAN with geographic Haversine distance."""
+"""Time-aware spatial hotspot clustering using DBSCAN with geographic Haversine distance."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ EARTH_RADIUS_KM: float = 6371.0088
 
 @dataclass
 class ClusteringResult:
-    """Outputs and diagnostics from Haversine DBSCAN spatial clustering."""
+    """Outputs and diagnostics from time-aware Haversine DBSCAN spatial clustering."""
 
     clustered_df: pd.DataFrame
     cluster_summary: pd.DataFrame
@@ -24,22 +24,29 @@ class ClusteringResult:
     n_clustered: int
     eps_km: float
     min_samples: int
+    time_window_hours: Optional[float] = 1.0
+    n_time_windows: int = 1
     notes: List[str] = field(default_factory=list)
     scientific_disclaimer: str = (
-        "DBSCAN spatial clusters reflect geographic proximity of satellite thermal "
-        "detections under the chosen radius (eps_km) and density threshold (min_samples). "
-        "High spatial density does not necessarily imply greater wildfire severity."
+        "DBSCAN spatial clusters reflect spatio-temporal proximity of thermal detections "
+        "within the selected radius (eps_km) and UTC time window. A large cluster does NOT "
+        "represent a single confirmed wildfire—dense agricultural or seasonal burning belts can "
+        "chain neighboring detections across wide areas."
     )
 
 
 def _summarize_clusters(df: pd.DataFrame) -> pd.DataFrame:
-    """Build per-cluster summary table excluding noise (-1)."""
+    """Build per-cluster summary table excluding noise (-1), including time range and sources."""
     summary_cols = [
         "cluster_id",
         "observation_count",
         "center_lat",
         "center_lon",
         "dominant_region",
+        "time_window",
+        "time_start_utc",
+        "time_end_utc",
+        "satellite_sources",
         "mean_brightness",
         "mean_frp",
         "max_frp",
@@ -77,6 +84,44 @@ def _summarize_clusters(df: pd.DataFrame) -> pd.DataFrame:
     else:
         summary["dominant_region"] = "Unknown"
 
+    if "time_window" in clustered.columns:
+        win_col = (
+            clustered.groupby("cluster_id")["time_window"]
+            .agg(lambda s: s.iloc[0])
+            .rename("time_window")
+        )
+        summary = summary.merge(win_col, on="cluster_id", how="left")
+    else:
+        summary["time_window"] = "All Timestamps"
+
+    if "acq_datetime" in clustered.columns and clustered["acq_datetime"].notna().any():
+        time_bounds = clustered.groupby("cluster_id")["acq_datetime"].agg(["min", "max"])
+        time_bounds["time_start_utc"] = time_bounds["min"].dt.strftime("%Y-%m-%d %H:%M")
+        time_bounds["time_end_utc"] = time_bounds["max"].dt.strftime("%Y-%m-%d %H:%M")
+        summary = summary.merge(
+            time_bounds[["time_start_utc", "time_end_utc"]], on="cluster_id", how="left"
+        )
+    elif "acq_date" in clustered.columns:
+        date_bounds = clustered.groupby("cluster_id")["acq_date"].agg(["min", "max"])
+        date_bounds = date_bounds.rename(columns={"min": "time_start_utc", "max": "time_end_utc"})
+        summary = summary.merge(date_bounds, on="cluster_id", how="left")
+    else:
+        summary["time_start_utc"] = "N/A"
+        summary["time_end_utc"] = "N/A"
+
+    src_col = "satellite_source" if "satellite_source" in clustered.columns else (
+        "satellite" if "satellite" in clustered.columns else None
+    )
+    if src_col:
+        sat_sources = (
+            clustered.groupby("cluster_id")[src_col]
+            .agg(lambda s: ", ".join(sorted(s.dropna().astype(str).unique())))
+            .rename("satellite_sources")
+        )
+        summary = summary.merge(sat_sources, on="cluster_id", how="left")
+    else:
+        summary["satellite_sources"] = "Unknown"
+
     if "is_anomaly" in clustered.columns:
         anom_counts = (
             clustered.groupby("cluster_id")["is_anomaly"]
@@ -100,7 +145,7 @@ def _summarize_clusters(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _summarize_regional_clusters(df: pd.DataFrame) -> pd.DataFrame:
-    """Compute clustered vs noise counts and distinct cluster counts per region."""
+    """Compute clustered vs noise counts and distinct cluster counts per approximate macro-region."""
     if df.empty or "region" not in df.columns:
         return pd.DataFrame(
             columns=[
@@ -131,30 +176,101 @@ def _summarize_regional_clusters(df: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def _resolve_timestamps_utc(df: pd.DataFrame) -> Optional[pd.Series]:
+    """Resolve UTC timestamps from acq_datetime or acq_date + acq_time if available."""
+    if "acq_datetime" in df.columns:
+        parsed = pd.to_datetime(df["acq_datetime"], errors="coerce", utc=True)
+        if parsed.notna().any():
+            return parsed
+
+    if "acq_date" in df.columns:
+        date_str = df["acq_date"].fillna("1970-01-01").astype(str)
+        if "acq_time" in df.columns:
+            time_str = df["acq_time"].fillna("0000").astype(str).str.replace(":", "").str.zfill(4).str[:4]
+        else:
+            time_str = "0000"
+        parsed = pd.to_datetime(date_str + " " + time_str, format="%Y-%m-%d %H%M", errors="coerce", utc=True)
+        if parsed.notna().any():
+            return parsed
+
+    return None
+
+
+def _assign_time_windows(
+    df: pd.DataFrame,
+    valid_mask: pd.Series,
+    time_window_hours: Optional[float],
+) -> Tuple[pd.Series, pd.Series]:
+    """
+    Assign integer bucket IDs and formatted UTC labels for time-aware clustering.
+    """
+    if time_window_hours is None or time_window_hours <= 0:
+        ids = pd.Series(0, index=df.index, dtype="int64")
+        labels = pd.Series("All Timestamps", index=df.index, dtype="object")
+        return ids, labels
+
+    timestamps = _resolve_timestamps_utc(df)
+    if timestamps is None:
+        ids = pd.Series(0, index=df.index, dtype="int64")
+        labels = pd.Series("All Timestamps", index=df.index, dtype="object")
+        return ids, labels
+
+    window_sec = int(round(float(time_window_hours) * 3600))
+    if window_sec <= 0:
+        window_sec = 3600
+
+    epoch_origin = pd.Timestamp("1970-01-01", tz="UTC")
+    valid_ts = timestamps.loc[valid_mask]
+    # Fill any unparseable timestamps into a dedicated fallback bucket (-1)
+    ids = pd.Series(-1, index=df.index, dtype="int64")
+    labels = pd.Series("Unknown Time", index=df.index, dtype="object")
+
+    parseable = valid_ts.notna()
+    if parseable.any():
+        parseable_idx = valid_ts.index[parseable]
+        # Safe across pandas 2.x (ns) and pandas 3.x (us/s) datetime resolutions
+        epoch_s = (valid_ts.loc[parseable_idx] - epoch_origin).dt.total_seconds().astype("int64")
+        bucket_ids = (epoch_s // window_sec).astype("int64")
+        ids.loc[parseable_idx] = bucket_ids
+
+        start_ts = pd.to_datetime(bucket_ids * window_sec, unit="s", utc=True)
+        end_ts = pd.to_datetime((bucket_ids + 1) * window_sec, unit="s", utc=True)
+        labels.loc[parseable_idx] = (
+            start_ts.dt.strftime("%Y-%m-%d %H:%M") + "–" + end_ts.dt.strftime("%H:%M UTC")
+        )
+
+    return ids, labels
+
+
 def run_spatial_clustering(
     df: pd.DataFrame,
-    eps_km: float = 50.0,
+    eps_km: float = 10.0,
     min_samples: int = 3,
+    time_window_hours: Optional[float] = 1.0,
 ) -> ClusteringResult:
     """
-    Identify dense spatial hotspot clusters using Haversine DBSCAN.
+    Identify dense spatio-temporal hotspot clusters using Haversine DBSCAN.
 
-    Args:
-        df: Cleaned observation DataFrame containing 'latitude' and 'longitude'.
-        eps_km: Neighborhood search radius in kilometers (> 0).
-        min_samples: Minimum observations required to form a dense cluster (>= 1).
-
-    Returns:
-        ClusteringResult containing labeled DataFrame, cluster summary, and regional distribution.
+    When `time_window_hours` is provided and timestamps exist, observations are first
+    partitioned into UTC time windows and DBSCAN runs independently inside each window,
+    producing globally unique `cluster_id`s across time windows to reduce cross-pass
+    density chaining.
     """
     if eps_km <= 0:
         raise ValueError("eps_km must be strictly positive.")
     if min_samples < 1:
         raise ValueError("min_samples must be at least 1.")
+    if time_window_hours is not None and time_window_hours <= 0:
+        raise ValueError("time_window_hours must be positive when specified.")
 
     if df is None or df.empty:
         empty_df = pd.DataFrame() if df is None else df.copy()
-        for col, default in (("cluster_id", pd.Series(dtype=int)), ("is_noise", pd.Series(dtype=bool)), ("cluster_label", pd.Series(dtype=str))):
+        for col, default in (
+            ("cluster_id", pd.Series(dtype=int)),
+            ("is_noise", pd.Series(dtype=bool)),
+            ("cluster_label", pd.Series(dtype=str)),
+            ("time_window", pd.Series(dtype=str)),
+        ):
             if col not in empty_df.columns:
                 empty_df[col] = default
         return ClusteringResult(
@@ -166,6 +282,8 @@ def run_spatial_clustering(
             n_clustered=0,
             eps_km=float(eps_km),
             min_samples=int(min_samples),
+            time_window_hours=time_window_hours,
+            n_time_windows=0,
             notes=["Empty input DataFrame; no spatial clustering performed."],
         )
 
@@ -180,6 +298,7 @@ def run_spatial_clustering(
         result_df["cluster_id"] = -1
         result_df["is_noise"] = True
         result_df["cluster_label"] = "Noise / Isolated"
+        result_df["time_window"] = "N/A"
         notes.append("No valid coordinate pairs available for clustering.")
         return ClusteringResult(
             clustered_df=result_df,
@@ -190,18 +309,48 @@ def run_spatial_clustering(
             n_clustered=0,
             eps_km=float(eps_km),
             min_samples=int(min_samples),
+            time_window_hours=time_window_hours,
+            n_time_windows=0,
             notes=notes,
         )
 
-    coords_deg = result_df.loc[valid_mask, ["latitude", "longitude"]].to_numpy(dtype=float)
-    coords_rad = np.radians(coords_deg)
-    eps_radians = float(eps_km) / EARTH_RADIUS_KM
-
-    model = DBSCAN(eps=eps_radians, min_samples=int(min_samples), metric="haversine", algorithm="ball_tree")
-    labels = model.fit_predict(coords_rad)
-
+    bucket_ids, bucket_labels = _assign_time_windows(result_df, valid_mask, time_window_hours)
+    result_df["time_window"] = bucket_labels
     result_df["cluster_id"] = -1
-    result_df.loc[valid_mask, "cluster_id"] = labels
+
+    eps_radians = float(eps_km) / EARTH_RADIUS_KM
+    next_cluster_id = 0
+    valid_indices = result_df.index[valid_mask]
+    unique_buckets = sorted(bucket_ids.loc[valid_indices].unique().tolist())
+
+    for bucket_id in unique_buckets:
+        sub_mask = valid_mask & (bucket_ids == bucket_id)
+        sub_idx = result_df.index[sub_mask]
+        if len(sub_idx) < min_samples:
+            # Too few points in this time window to form any cluster; stays -1 (noise)
+            continue
+
+        coords_deg = result_df.loc[sub_idx, ["latitude", "longitude"]].to_numpy(dtype=float)
+        coords_rad = np.radians(coords_deg)
+
+        model = DBSCAN(
+            eps=eps_radians,
+            min_samples=int(min_samples),
+            metric="haversine",
+            algorithm="ball_tree",
+        )
+        local_labels = model.fit_predict(coords_rad)
+
+        positive_labels = sorted({int(lbl) for lbl in local_labels if lbl >= 0})
+        if positive_labels:
+            remap = {old: next_cluster_id + offset for offset, old in enumerate(positive_labels)}
+            global_labels = np.array(
+                [remap[int(lbl)] if lbl >= 0 else -1 for lbl in local_labels],
+                dtype=int,
+            )
+            result_df.loc[sub_idx, "cluster_id"] = global_labels
+            next_cluster_id += len(positive_labels)
+
     result_df["cluster_id"] = result_df["cluster_id"].astype(int)
     result_df["is_noise"] = result_df["cluster_id"] == -1
     result_df["cluster_label"] = np.where(
@@ -210,7 +359,7 @@ def run_spatial_clustering(
         "Noise / Isolated",
     )
 
-    n_clusters = int(len({lbl for lbl in labels if lbl >= 0}))
+    n_clusters = next_cluster_id
     n_noise = int((result_df["cluster_id"] == -1).sum())
     n_clustered = int((result_df["cluster_id"] >= 0).sum())
 
@@ -232,5 +381,7 @@ def run_spatial_clustering(
         n_clustered=n_clustered,
         eps_km=float(eps_km),
         min_samples=int(min_samples),
+        time_window_hours=time_window_hours,
+        n_time_windows=len(unique_buckets),
         notes=notes,
     )

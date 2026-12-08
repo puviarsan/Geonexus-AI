@@ -73,7 +73,57 @@ def test_clustering_handles_empty_and_invalid_params() -> None:
 
 def test_clustering_on_sample_dataset() -> None:
     _, cleaned_df, _, _, _ = prepare_observation_pipeline()
-    result = run_spatial_clustering(cleaned_df, eps_km=50.0, min_samples=3)
+    result = run_spatial_clustering(
+        cleaned_df, eps_km=50.0, min_samples=3, time_window_hours=None
+    )
     assert result.n_clusters >= 4
     assert result.n_clustered + result.n_noise == len(cleaned_df)
     assert not result.regional_distribution.empty
+
+
+def test_time_aware_clustering_assigns_unique_ids_across_windows() -> None:
+    # Same coordinates across two distinct UTC hours (02:00 and 06:00)
+    df = pd.DataFrame(
+        {
+            "latitude": [10.00, 10.01, 10.02, 10.00, 10.01, 10.02],
+            "longitude": [20.00, 20.01, 20.02, 20.00, 20.01, 20.02],
+            "acq_date": ["2026-12-08"] * 6,
+            "acq_time": ["0205", "0210", "0215", "0605", "0610", "0615"],
+            "satellite_source": ["VIIRS NOAA-20 (J1V-C2)"] * 3 + ["VIIRS NOAA-21 (J2V-C2)"] * 3,
+            "region": ["Africa"] * 6,
+            "brightness": [330.0] * 6,
+            "frp": [15.0] * 6,
+        }
+    )
+
+    res = run_spatial_clustering(df, eps_km=10.0, min_samples=3, time_window_hours=1.0)
+    assert res.n_clusters == 2
+    assert res.n_time_windows == 2
+    assert res.clustered_df["cluster_id"].nunique() == 2
+    assert set(res.clustered_df.loc[:2, "cluster_id"]) != set(res.clustered_df.loc[3:, "cluster_id"])
+    assert {"time_window", "time_start_utc", "time_end_utc", "satellite_sources"}.issubset(
+        set(res.cluster_summary.columns)
+    )
+
+
+def test_smaller_radii_5km_and_10km_break_density_chaining() -> None:
+    # Chain of points spaced ~0.18 deg (~20 km) apart along equator
+    lats = [0.0] * 9
+    lons = [0.00, 0.01, 0.02, 0.18, 0.19, 0.20, 0.36, 0.37, 0.38]
+    df = pd.DataFrame(
+        {
+            "latitude": lats,
+            "longitude": lons,
+            "acq_date": ["2026-12-08"] * 9,
+            "acq_time": ["1000"] * 9,
+            "region": ["Other / Oceanic"] * 9,
+        }
+    )
+    chained_50 = run_spatial_clustering(df, eps_km=50.0, min_samples=3, time_window_hours=1.0)
+    split_10 = run_spatial_clustering(df, eps_km=10.0, min_samples=3, time_window_hours=1.0)
+    split_5 = run_spatial_clustering(df, eps_km=5.0, min_samples=3, time_window_hours=1.0)
+
+    assert chained_50.n_clusters == 1
+    assert split_10.n_clusters == 3
+    assert split_5.n_clusters == 3
+

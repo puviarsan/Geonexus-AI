@@ -107,3 +107,54 @@ def test_full_analysis_pipeline_and_aggregations_on_sample_data() -> None:
     assert region_df["observations"].sum() == len(analyzed_df)
     assert sat_df["observations"].sum() == len(analyzed_df)
     assert daily_df["observations"].sum() == len(analyzed_df)
+
+
+def test_sensor_aware_anomaly_detection_prevents_modis_vs_viirs_bias() -> None:
+    rng = np.random.default_rng(7)
+    n_viirs = 200
+    n_modis = 20
+
+    # VIIRS has lower FRP (~5 MW) and discrete categorical midpoints (25/60/90)
+    viirs_df = pd.DataFrame(
+        {
+            "satellite_source": ["VIIRS NOAA-21 (J2V-C2)"] * n_viirs,
+            "satellite": ["N21"] * n_viirs,
+            "instrument": ["VIIRS"] * n_viirs,
+            "brightness": rng.normal(337.0, 6.0, size=n_viirs),
+            "bright_t31": rng.normal(300.0, 4.0, size=n_viirs),
+            "frp": rng.normal(6.0, 2.0, size=n_viirs).clip(min=0.5),
+            "confidence": rng.choice(["l", "n", "h"], size=n_viirs, p=[0.1, 0.8, 0.1]),
+            "confidence_numeric": [60.0] * n_viirs,
+        }
+    )
+    # MODIS has larger 1 km pixel FRP (~60 MW) and continuous confidence (40-95)
+    modis_df = pd.DataFrame(
+        {
+            "satellite_source": ["MODIS C6.1 (M-C61)"] * n_modis,
+            "satellite": ["Aqua"] * n_modis,
+            "instrument": ["MODIS"] * n_modis,
+            "brightness": rng.normal(322.0, 5.0, size=n_modis),
+            "bright_t31": rng.normal(298.0, 3.0, size=n_modis),
+            "frp": rng.normal(60.0, 12.0, size=n_modis),
+            "confidence": [str(int(v)) for v in rng.integers(40, 96, size=n_modis)],
+            "confidence_numeric": rng.uniform(40.0, 95.0, size=n_modis),
+        }
+    )
+
+    combined = pd.concat([viirs_df, modis_df], ignore_index=True)
+    res = run_anomaly_detection(combined, contamination=0.05, sensor_aware=True)
+
+    assert res.sensor_aware is True
+    assert set(res.scored_df["anomaly_model_group"].unique()) == {"VIIRS", "MODIS"}
+    assert not res.sensor_summary.empty
+
+    modis_row = res.sensor_summary[res.sensor_summary["instrument"] == "MODIS"].iloc[0]
+    viirs_row = res.sensor_summary[res.sensor_summary["instrument"] == "VIIRS"].iloc[0]
+
+    # Sensor-aware scoring avoids flagging ~50-100% of MODIS; keeps rate near contamination (~5%)
+    assert modis_row["anomaly_rate_pct"] <= 15.0
+    assert viirs_row["anomaly_rate_pct"] <= 15.0
+    # VIIRS must NOT use categorical confidence_numeric midpoints
+    assert "confidence_numeric" not in viirs_row["features_used"]
+    assert "confidence_numeric" in modis_row["features_used"]
+

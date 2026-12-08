@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Optional
+
 import pandas as pd
 import streamlit as st
 
@@ -19,6 +21,7 @@ def render_earth_explorer_page(
     clustering_result: ClusteringResult,
     eps_km: float,
     min_samples: int,
+    time_window_hours: Optional[float] = 1.0,
 ) -> None:
     """Render interactive 3D Earth with satellite, date, region, and category filters."""
     st.subheader("3D Earth Explorer")
@@ -168,7 +171,12 @@ def render_earth_explorer_page(
 
     # Recompute cluster centroids for filtered subset if needed
     if show_cluster_overlay and not filtered.empty:
-        filtered_clusters = run_spatial_clustering(filtered, eps_km=eps_km, min_samples=min_samples)
+        filtered_clusters = run_spatial_clustering(
+            filtered,
+            eps_km=eps_km,
+            min_samples=min_samples,
+            time_window_hours=time_window_hours,
+        )
         if "is_anomaly" in filtered.columns and not filtered_clusters.cluster_summary.empty:
             anom_map = filtered.groupby("cluster_id")["is_anomaly"].sum().to_dict()
             filtered_clusters.cluster_summary["anomaly_count"] = (

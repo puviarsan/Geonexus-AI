@@ -197,6 +197,23 @@ def _render_anomaly_command_center(
             mean_anom_frp = float(anomalies_only["frp"].mean()) if not anomalies_only.empty else 0.0
             render_kpi_card("Anomaly Mean FRP", f"{mean_anom_frp:,.1f} MW", "Flagged subset mean", "#fb923c")
 
+        st.markdown("##### Anomaly Counts & Rates by Satellite Source (Sensor-Aware)")
+        if not anomaly_result.sensor_summary.empty:
+            st.dataframe(
+                anomaly_result.sensor_summary[
+                    [
+                        "satellite_source",
+                        "model_group",
+                        "observations",
+                        "anomalies",
+                        "anomaly_rate_pct",
+                        "features_used",
+                    ]
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+
         st.markdown("##### Detected Anomalies & Observation-Level Explanations")
         if anomalies_only.empty:
             st.info("No observations were flagged under the current contamination threshold.")
@@ -205,6 +222,7 @@ def _render_anomaly_command_center(
                 c
                 for c in (
                     "satellite_source",
+                    "anomaly_model_group",
                     "region",
                     "acq_date",
                     "acq_time",
@@ -314,10 +332,15 @@ def render_ai_intelligence_page(
             "#c084fc",
         )
     with c3:
+        win_text = (
+            f"{clustering_result.time_window_hours:g}h UTC ({clustering_result.n_time_windows} win)"
+            if clustering_result.time_window_hours
+            else "Spatial Only"
+        )
         render_kpi_card(
             "DBSCAN Clusters",
             f"{clustering_result.n_clusters:,}",
-            f"eps = {clustering_result.eps_km:.0f} km · min_samples = {clustering_result.min_samples}",
+            f"eps = {clustering_result.eps_km:.0f} km · min {clustering_result.min_samples} · {win_text}",
             "#38bdf8",
         )
     with c4:
@@ -361,7 +384,20 @@ def render_ai_intelligence_page(
                     size="max_frp",
                     color="dominant_region",
                     hover_name="cluster_name",
-                    hover_data=["center_lat", "center_lon", "mean_brightness", "anomaly_count"],
+                    hover_data=[
+                        c
+                        for c in (
+                            "center_lat",
+                            "center_lon",
+                            "time_window",
+                            "time_start_utc",
+                            "time_end_utc",
+                            "satellite_sources",
+                            "mean_brightness",
+                            "anomaly_count",
+                        )
+                        if c in top_clusters.columns
+                    ],
                     title="Top Spatial Clusters: Detection Count vs Total FRP",
                     labels={
                         "observation_count": "Cluster Size (Observations)",

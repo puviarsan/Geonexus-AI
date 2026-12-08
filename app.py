@@ -70,6 +70,7 @@ def _cached_run_pipeline(
     eps_km: float,
     min_samples: int,
     contamination: float,
+    time_window_hours: Optional[float],
 ):
     metadata = DatasetMetadata(**meta_dict)
     raw_out, cleaned_df, metadata_out, val_report, clean_report = prepare_observation_pipeline(
@@ -80,6 +81,7 @@ def _cached_run_pipeline(
         eps_km=eps_km,
         min_samples=min_samples,
         contamination=contamination,
+        time_window_hours=time_window_hours,
     )
     return raw_out, cleaned_df, analyzed_df, metadata_out, val_report, clean_report, clustering_res, anomaly_res, kpis
 
@@ -211,10 +213,10 @@ def main() -> None:
         st.markdown("### AI Model Controls")
         eps_km = st.slider(
             "DBSCAN Radius (eps km)",
-            min_value=5.0,
+            min_value=2.0,
             max_value=200.0,
-            value=50.0,
-            step=5.0,
+            value=10.0,
+            step=1.0,
             key="ctrl_eps_km",
         )
         min_samples = st.slider(
@@ -225,6 +227,20 @@ def main() -> None:
             step=1,
             key="ctrl_min_samples",
         )
+        time_window_options = {
+            "1 hour": 1.0,
+            "3 hours": 3.0,
+            "6 hours": 6.0,
+            "24 hours": 24.0,
+            "Spatial Only (No Time Split)": None,
+        }
+        selected_win_label = st.selectbox(
+            "DBSCAN UTC Time Window",
+            options=list(time_window_options.keys()),
+            index=0,
+            key="ctrl_time_window",
+        )
+        time_window_hours = time_window_options[selected_win_label]
         contamination = st.slider(
             "Isolation Forest Contamination",
             min_value=0.01,
@@ -261,6 +277,7 @@ def main() -> None:
             eps_km=float(eps_km),
             min_samples=int(min_samples),
             contamination=float(contamination),
+            time_window_hours=time_window_hours,
         )
 
     render_provenance_bar(
@@ -275,7 +292,9 @@ def main() -> None:
     if page == "Global Overview":
         render_overview_page(analyzed_df, clustering_res, kpis, metadata_out)
     elif page == "3D Earth Explorer":
-        render_earth_explorer_page(analyzed_df, clustering_res, float(eps_km), int(min_samples))
+        render_earth_explorer_page(
+            analyzed_df, clustering_res, float(eps_km), int(min_samples), time_window_hours
+        )
     elif page == "AI Intelligence":
         render_ai_intelligence_page(analyzed_df, clustering_res, anomaly_res)
     elif page == "Regional Analytics":

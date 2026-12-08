@@ -88,7 +88,7 @@ def render_overview_page(
         st.plotly_chart(globe_fig, use_container_width=True)
 
     with side_col:
-        st.markdown("#### Regional Observation Summary")
+        st.markdown("#### Approximate Macro-Region Summary")
         region_df = summarize_by_region(analyzed_df)
         if not region_df.empty:
             fig_reg = px.bar(
@@ -99,7 +99,7 @@ def render_overview_page(
                 color="total_frp",
                 color_continuous_scale=["#38bdf8", "#fb923c", "#ef4444"],
                 labels={"observations": "Observations", "region": "", "total_frp": "Total FRP (MW)"},
-                title="Detections & Total FRP by Macro-Region",
+                title="Detections & Total FRP by Approximate Macro-Region",
             )
             apply_dark_chart_theme(fig_reg, height=300)
             st.plotly_chart(fig_reg, use_container_width=True)
@@ -135,9 +135,11 @@ def render_overview_page(
         with c2:
             st.markdown(
                 """
-                **Interpretation Guidelines**
-                - Satellite thermal hotspots indicate elevated infrared radiance, **not** confirmed wildfires.
-                - Industrial flares, volcanic vents, agricultural burns, and sun glint can trigger detections.
-                - Color categories (`Orange`, `Red`, `Purple`, `Blue`) are analytical display groupings, not severity guarantees.
+                **Scientific Interpretation & Sensor Notes**
+                - **Thermal Observations ≠ Confirmed Fires:** Detections measure elevated infrared radiance and can include agricultural burns, industrial flares, or volcanic activity.
+                - **Spatial Clusters ≠ Single Fires:** Time-aware DBSCAN groups nearby detections in space and UTC time; large clusters reflect dense regional activity, not single fires.
+                - **Model Anomalies ≠ Fire Severity:** Sensor-aware Isolation Forest flags statistical outliers within VIIRS and MODIS separately without ground-truth accuracy claims.
+                - **MODIS (~1 km) vs. VIIRS (~375 m):** Different pixel footprints, FRP scales, and confidence encodings (`0–100` vs. `l`/`n`/`h`).
+                - **Macro-Regions:** Geographic regions are approximate bounding-box macro-regions derived from coordinates.
                 """
             )
