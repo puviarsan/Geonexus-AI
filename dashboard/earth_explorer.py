@@ -169,20 +169,23 @@ def render_earth_explorer_page(
         )
         render_kpi_card("Active Clusters", f"{filt_clusters:,}", f"DBSCAN ({eps_km:.0f} km, min {min_samples})", "#22d3ee")
 
-    # Recompute cluster centroids for filtered subset if needed
+    # Reuse precomputed cluster centroids when unfiltered for instant rendering
     if show_cluster_overlay and not filtered.empty:
-        filtered_clusters = run_spatial_clustering(
-            filtered,
-            eps_km=eps_km,
-            min_samples=min_samples,
-            time_window_hours=time_window_hours,
-        )
-        if "is_anomaly" in filtered.columns and not filtered_clusters.cluster_summary.empty:
-            anom_map = filtered.groupby("cluster_id")["is_anomaly"].sum().to_dict()
-            filtered_clusters.cluster_summary["anomaly_count"] = (
-                filtered_clusters.cluster_summary["cluster_id"].map(anom_map).fillna(0).astype(int)
+        if len(filtered) == len(analyzed_df):
+            cluster_summary_view = clustering_result.cluster_summary
+        else:
+            filtered_clusters = run_spatial_clustering(
+                filtered,
+                eps_km=eps_km,
+                min_samples=min_samples,
+                time_window_hours=time_window_hours,
             )
-        cluster_summary_view = filtered_clusters.cluster_summary
+            if "is_anomaly" in filtered.columns and not filtered_clusters.cluster_summary.empty:
+                anom_map = filtered.groupby("cluster_id")["is_anomaly"].sum().to_dict()
+                filtered_clusters.cluster_summary["anomaly_count"] = (
+                    filtered_clusters.cluster_summary["cluster_id"].map(anom_map).fillna(0).astype(int)
+                )
+            cluster_summary_view = filtered_clusters.cluster_summary
     else:
         cluster_summary_view = clustering_result.cluster_summary.iloc[0:0]
 
@@ -196,7 +199,7 @@ def render_earth_explorer_page(
         cluster_summary=cluster_summary_view,
         show_clusters_overlay=show_cluster_overlay,
         focus_region=focus_region,
-        height=640,
+        height=560,
     )
     st.plotly_chart(globe_fig, use_container_width=True)
 

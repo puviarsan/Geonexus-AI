@@ -73,8 +73,9 @@ def render_overview_page(
     globe_col, side_col = st.columns([1.65, 1.0], gap="medium")
 
     with globe_col:
+        st.markdown("#### Interactive 3D Earth — Thermal Detections (Display Categories)")
         show_overlay = st.checkbox(
-            "Overlay DBSCAN Cluster Centroids (Blue Rings)",
+            "Overlay Top DBSCAN Cluster Centroids (Blue Rings)",
             value=True,
             key="overview_cluster_overlay",
         )
@@ -83,7 +84,7 @@ def render_overview_page(
             cluster_summary=clustering_result.cluster_summary,
             show_clusters_overlay=show_overlay,
             focus_region="Global",
-            height=580,
+            height=540,
         )
         st.plotly_chart(globe_fig, use_container_width=True)
 

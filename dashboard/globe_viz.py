@@ -74,8 +74,8 @@ def create_3d_earth_figure(
     cluster_summary: Optional[pd.DataFrame] = None,
     show_clusters_overlay: bool = True,
     focus_region: str = "Global",
-    height: int = 620,
-    max_points: int = 8000,
+    height: int = 560,
+    max_points: int = 4500,
 ) -> go.Figure:
     """
     Build an interactive 3D spherical Earth globe using Plotly Orthographic projection.
@@ -138,6 +138,7 @@ def create_3d_earth_figure(
             )
 
     if show_clusters_overlay and cluster_summary is not None and not cluster_summary.empty:
+        top_clusters_overlay = cluster_summary.head(250)
         cluster_hover = [
             (
                 f"<b>Spatial Cluster {int(row.cluster_id)}</b><br>"
@@ -146,22 +147,22 @@ def create_3d_earth_figure(
                 f"Total FRP: {row.total_frp:,.1f} MW<br>"
                 f"Flagged Anomalies: {int(row.anomaly_count)}"
             )
-            for row in cluster_summary.itertuples()
+            for row in top_clusters_overlay.itertuples()
         ]
-        sizes = np.clip(11.0 + np.log1p(cluster_summary["observation_count"]) * 3.2, 12.0, 28.0)
+        sizes = np.clip(10.0 + np.log1p(top_clusters_overlay["observation_count"]) * 2.8, 11.0, 24.0)
         fig.add_trace(
             go.Scattergeo(
-                lon=cluster_summary["center_lon"],
-                lat=cluster_summary["center_lat"],
+                lon=top_clusters_overlay["center_lon"],
+                lat=top_clusters_overlay["center_lat"],
                 text=cluster_hover,
                 hoverinfo="text",
-                name=f"DBSCAN Cluster Centroids ({len(cluster_summary)})",
+                name=f"Top DBSCAN Clusters ({len(top_clusters_overlay)}/{len(cluster_summary)})",
                 mode="markers",
                 marker=dict(
                     size=sizes,
-                    color="rgba(56, 189, 248, 0.24)",  # Electric blue translucent ring
+                    color="rgba(56, 189, 248, 0.22)",  # Electric blue translucent ring
                     symbol="circle",
-                    line=dict(width=1.8, color="#38bdf8"),
+                    line=dict(width=1.6, color="#38bdf8"),
                 ),
             )
         )
@@ -190,26 +191,22 @@ def create_3d_earth_figure(
     )
 
     fig.update_layout(
+        autosize=True,
         height=height,
-        margin=dict(l=0, r=0, t=28, b=0),
+        margin=dict(l=8, r=8, t=12, b=36),
         paper_bgcolor="#040711",
         plot_bgcolor="#040711",
-        font=dict(color="#e2e8f0", size=12),
+        font=dict(color="#e2e8f0", size=11),
         legend=dict(
             orientation="h",
-            yanchor="bottom",
-            y=-0.04,
+            yanchor="top",
+            y=-0.02,
             xanchor="center",
             x=0.5,
             bgcolor="rgba(9, 15, 32, 0.85)",
             bordercolor="rgba(56, 189, 248, 0.25)",
             borderwidth=1,
-            font=dict(size=11, color="#e2e8f0"),
-        ),
-        title=dict(
-            text="Interactive 3D Earth — Satellite Thermal Detections (Display Categories Only)",
-            x=0.5,
-            font=dict(size=14, color="#cbd5e1"),
+            font=dict(size=10, color="#e2e8f0"),
         ),
     )
     return fig
