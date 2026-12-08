@@ -1,0 +1,16 @@
+# Virtual environment
+.venv/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Environment variables & secrets
+.env
+
+# Cached NASA FIRMS API/public downloads & generated processed outputs
+data/raw/firms_cache_*.csv
+data/raw/firms_cache_*.meta.json
+data/processed/*.csv
